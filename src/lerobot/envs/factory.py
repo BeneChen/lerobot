@@ -23,6 +23,16 @@ from .configs import EnvConfig, HubEnvConfig
 from .utils import _call_make_env, _download_hub_file, _import_hub_module, _normalize_hub_result
 
 
+def action_stats_from_policy_postprocessor(postprocessor: Any) -> dict[str, dict[str, Any]] | None:
+    """Extract dataset normalization stats saved in a policy postprocessor pipeline."""
+    from lerobot.processor.normalize_processor import UnnormalizerProcessorStep
+
+    for step in postprocessor.steps:
+        if isinstance(step, UnnormalizerProcessorStep):
+            return step.stats
+    return None
+
+
 def make_env_config(env_type: str, **kwargs) -> EnvConfig:
     try:
         cls = EnvConfig.get_choice_class(env_type)
@@ -37,6 +47,7 @@ def make_env_config(env_type: str, **kwargs) -> EnvConfig:
 def make_env_pre_post_processors(
     env_cfg: EnvConfig,
     policy_cfg: Any,
+    dataset_stats: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[Any, Any]:
     """
     Create preprocessor and postprocessor pipelines for environment observations.
@@ -52,7 +63,36 @@ def make_env_pre_post_processors(
 
         return make_xvla_libero_pre_post_processors()
 
-    return env_cfg.get_env_processors()
+    env_preprocessor, env_postprocessor = env_cfg.get_env_processors()
+
+    from lerobot.envs.configs import LiberoEnv
+    from lerobot.envs.libero import ACTION_DIM as LIBERO_ACTION_DIM
+    from lerobot.processor.env_processor import LiberoActionPadProcessorStep, libero_neutral_action_suffix
+    from lerobot.processor.pipeline import PolicyProcessorPipeline
+    from lerobot.utils.constants import ACTION
+
+    if isinstance(env_cfg, LiberoEnv):
+        policy_action_dim = None
+        if getattr(policy_cfg, "output_features", None) and ACTION in policy_cfg.output_features:
+            policy_action_dim = policy_cfg.output_features[ACTION].shape[0]
+
+        if policy_action_dim is not None and policy_action_dim < LIBERO_ACTION_DIM:
+            neutral_suffix = libero_neutral_action_suffix(
+                policy_action_dim=policy_action_dim,
+                env_action_dim=LIBERO_ACTION_DIM,
+                dataset_stats=dataset_stats,
+            )
+            env_postprocessor = PolicyProcessorPipeline(
+                steps=[
+                    *env_postprocessor.steps,
+                    LiberoActionPadProcessorStep(
+                        env_action_dim=LIBERO_ACTION_DIM,
+                        neutral_suffix_values=neutral_suffix,
+                    ),
+                ],
+            )
+
+    return env_preprocessor, env_postprocessor
 
 
 def make_env(

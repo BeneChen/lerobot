@@ -525,8 +525,12 @@ def make_policy(
         features = env_to_policy_features(env_cfg)
 
     cfg.output_features = {key: ft for key, ft in features.items() if ft.type is FeatureType.ACTION}
+    dataset_input_features = {key: ft for key, ft in features.items() if key not in cfg.output_features}
     if not cfg.input_features:
-        cfg.input_features = {key: ft for key, ft in features.items() if key not in cfg.output_features}
+        cfg.input_features = dataset_input_features
+    elif ds_meta is not None:
+        # Keep pretrained keys but refresh shapes from the target dataset (e.g. LIBERO state 8 vs Aloha 6).
+        cfg.input_features.update(dataset_input_features)
 
     # Store action feature names for relative_exclude_joints support
     if ds_meta is not None and hasattr(cfg, "action_feature_names"):

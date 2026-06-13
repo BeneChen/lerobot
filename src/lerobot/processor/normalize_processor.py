@@ -299,6 +299,16 @@ class _NormalizationMixin:
         processed_action = self._apply_transform(action, ACTION, FeatureType.ACTION, inverse=inverse)
         return processed_action
 
+    @staticmethod
+    def _slice_stat_to_tensor(stat: Tensor, tensor: Tensor) -> Tensor:
+        """Slice 1-D stats when dataset stats are wider than the policy feature dim."""
+        if stat.ndim == 1 and stat.shape[0] > tensor.shape[-1]:
+            return stat[: tensor.shape[-1]]
+        return stat
+
+    def _slice_stats_to_tensor(self, *stats: Tensor, tensor: Tensor) -> tuple[Tensor, ...]:
+        return tuple(self._slice_stat_to_tensor(stat, tensor) for stat in stats)
+
     def _apply_transform(
         self, tensor: Tensor, key: str, feature_type: FeatureType, *, inverse: bool = False
     ) -> Tensor:
@@ -355,6 +365,7 @@ class _NormalizationMixin:
                 )
 
             mean, std = stats["mean"], stats["std"]
+            mean, std = self._slice_stats_to_tensor(mean, std, tensor)
             # Avoid division by zero by adding a small epsilon.
             denom = std + self.eps
             if inverse:
@@ -370,6 +381,7 @@ class _NormalizationMixin:
                 )
 
             min_val, max_val = stats["min"], stats["max"]
+            min_val, max_val = self._slice_stats_to_tensor(min_val, max_val, tensor)
             denom = max_val - min_val
             # When min_val == max_val, substitute the denominator with a small epsilon
             # to prevent division by zero. This consistently maps an input equal to
@@ -391,6 +403,7 @@ class _NormalizationMixin:
                     "QUANTILES normalization mode requires q01 and q99 stats, please update the dataset with the correct stats using the `augment_dataset_quantile_stats.py` script"
                 )
 
+            q01, q99 = self._slice_stats_to_tensor(q01, q99, tensor)
             denom = q99 - q01
             # Avoid division by zero by adding epsilon when quantiles are identical
             denom = torch.where(
@@ -408,6 +421,7 @@ class _NormalizationMixin:
                     "QUANTILE10 normalization mode requires q10 and q90 stats, please update the dataset with the correct stats using the `augment_dataset_quantile_stats.py` script"
                 )
 
+            q10, q90 = self._slice_stats_to_tensor(q10, q90, tensor)
             denom = q90 - q10
             # Avoid division by zero by adding epsilon when quantiles are identical
             denom = torch.where(

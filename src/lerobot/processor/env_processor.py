@@ -14,13 +14,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
 from lerobot.configs import FeatureType, PipelineFeatureType, PolicyFeature
-from lerobot.utils.constants import OBS_IMAGES, OBS_PREFIX, OBS_STATE, OBS_STR
+from lerobot.types import PolicyAction
+from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_PREFIX, OBS_STATE, OBS_STR
 
-from .pipeline import ObservationProcessorStep, ProcessorStepRegistry
+from .pipeline import ActionProcessorStep, ObservationProcessorStep, ProcessorStepRegistry
 
 
 @dataclass
@@ -151,6 +153,82 @@ class LiberoProcessorStep(ObservationProcessorStep):
             result[mask] = axis * angle.unsqueeze(1)
 
         return result
+
+
+def libero_neutral_action_suffix(
+    *,
+    policy_action_dim: int,
+    env_action_dim: int,
+    dataset_stats: dict[str, dict[str, Any]] | None = None,
+) -> tuple[float, ...]:
+    """Return physical-space neutral values for action dims not predicted by the policy.
+
+    Uses dataset action means for the missing suffix dims (e.g. LIBERO gripper) so eval
+    falls back to the training distribution instead of a hard-coded constant.
+    """
+    missing_dims = env_action_dim - policy_action_dim
+    if missing_dims <= 0:
+        return ()
+
+    if dataset_stats and ACTION in dataset_stats and "mean" in dataset_stats[ACTION]:
+        mean = dataset_stats[ACTION]["mean"]
+        if isinstance(mean, torch.Tensor):
+            mean_values = mean.detach().cpu().flatten().tolist()
+        else:
+            mean_values = list(mean)
+        if len(mean_values) >= env_action_dim:
+            return tuple(float(v) for v in mean_values[policy_action_dim:env_action_dim])
+
+    from lerobot.envs.libero import get_libero_dummy_action
+
+    return tuple(float(v) for v in get_libero_dummy_action()[policy_action_dim:env_action_dim])
+
+
+@dataclass
+@ProcessorStepRegistry.register(name="libero_action_pad_processor")
+class LiberoActionPadProcessorStep(ActionProcessorStep):
+    """Pad policy actions to the LIBERO environment action dimension when needed."""
+
+    env_action_dim: int = 7
+    neutral_suffix_values: tuple[float, ...] = ()
+
+    def action(self, action: PolicyAction) -> PolicyAction:
+        if not isinstance(action, torch.Tensor):
+            raise TypeError(f"Expected torch.Tensor action, got {type(action)}")
+
+        current_dim = action.shape[-1]
+        if current_dim >= self.env_action_dim:
+            return action
+
+        pad_dim = self.env_action_dim - current_dim
+        if len(self.neutral_suffix_values) < pad_dim:
+            raise ValueError(
+                f"LiberoActionPadProcessorStep needs {pad_dim} neutral suffix values, "
+                f"got {len(self.neutral_suffix_values)}."
+            )
+
+        suffix = torch.tensor(
+            self.neutral_suffix_values[:pad_dim],
+            dtype=action.dtype,
+            device=action.device,
+        )
+        if action.ndim == 1:
+            return torch.cat([action, suffix], dim=-1)
+
+        batch_shape = (*action.shape[:-1], pad_dim)
+        suffix = suffix.view(*([1] * (action.ndim - 1)), pad_dim).expand(batch_shape)
+        return torch.cat([action, suffix], dim=-1)
+
+    def transform_features(
+        self, features: dict[PipelineFeatureType, dict[str, PolicyFeature]]
+    ) -> dict[PipelineFeatureType, dict[str, PolicyFeature]]:
+        return features
+
+    def get_config(self) -> dict[str, Any]:
+        return {
+            "env_action_dim": self.env_action_dim,
+            "neutral_suffix_values": list(self.neutral_suffix_values),
+        }
 
 
 @dataclass
